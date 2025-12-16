@@ -1,59 +1,64 @@
 import cocotb
-from cocotb.triggers import Timer, RisingEdge
+from cocotb.clock import Clock
+from cocotb.triggers import RisingEdge, Timer
 
 
-async def generate_clock(dut):
-    for _ in range(200):
-        dut.clk.value = 0
-        await Timer(5, units="ns")
-        dut.clk.value = 1
-        await Timer(5, units="ns")
+@cocotb.test()
+async def test_basic_add(dut):
+    """
+    Visible test:
+    - Confirms clock/reset works
+    - Confirms ADD opcode path is wired
+    """
 
+    clock = Clock(dut.clk, 10, units="ns")
+    cocotb.start_soon(clock.start())
 
-async def reset_dut(dut):
+    # Reset
     dut.rst_n.value = 0
+    dut.alu_pwr_en.value = 1
+    dut.iso_en.value = 0
     dut.start.value = 0
-    dut.A.value = 0
-    dut.B.value = 0
-    dut.opcode.value = 0
     await Timer(20, units="ns")
     dut.rst_n.value = 1
-    await Timer(20, units="ns")
 
+    await RisingEdge(dut.clk)
 
-@cocotb.test()
-async def test_basic_sanity(dut):
-    """Visible: only checks that signals toggle and no X propagation."""
-    await cocotb.start(generate_clock(dut))
-    await reset_dut(dut)
-
-    dut.start.value = 1
-    dut.opcode.value = 0
-    await Timer(10, units="ns")
-    dut.start.value = 0
-
-    await Timer(50, units="ns")
-
-    # No golden checks allowed here
-    assert dut.result.value.is_resolvable, "Output contains X/Z values"
-    dut._log.info("Sanity test passed.")
-
-
-@cocotb.test()
-async def test_state_progression(dut):
-    """Visible: confirm busy toggles for multi-cycle ops."""
-    await cocotb.start(generate_clock(dut))
-    await reset_dut(dut)
-
-    dut.A.value = 3
-    dut.B.value = 3
-    dut.opcode.value = 8   # MUL
+    # Drive inputs
+    dut.A.value = 7
+    dut.B.value = 8
+    dut.opcode.value = 0x0   # ADD
     dut.start.value = 1
 
-    await Timer(10, units="ns")
+    await RisingEdge(dut.clk)
     dut.start.value = 0
 
-    await Timer(30, units="ns")  # busy must be 1 early
+    # Allow result to propagate
+    await Timer(40, units="ns")
 
-    assert dut.busy.value in (0,1)
-    dut._log.info("busy toggled as expected")
+    assert int(dut.result.value) == 15, "ADD operation failed"
+
+
+# REQUIRED pytest wrapper
+def test_visible_runner():
+    import os
+    from pathlib import Path
+    from cocotb_tools.runner import get_runner
+
+    sim = os.getenv("SIM", "icarus")
+    proj_path = Path(__file__).resolve().parent.parent
+
+    sources = [
+        proj_path / "sources" / "top_incomplete.v"
+    ]
+
+    runner = get_runner(sim)
+    runner.build(
+        sources=sources,
+        hdl_toplevel="top",
+        always=True,
+    )
+    runner.test(
+        hdl_toplevel="top",
+        test_module="tests.test_visible"
+    )
